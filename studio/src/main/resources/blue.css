@@ -1,0 +1,17 @@
+.root, .context-menu, .tooltip {
+    -nv-paper: #ffffff;
+    -nv-panel: #f5f7fa;
+    -nv-hover: #e9eef5;
+    -nv-line: #dbe1e9;
+    -nv-ink: #202d41;
+    -nv-muted: #596b82;
+    -nv-accent: #2059b9;
+    -nv-selected: #dfebff;
+    -nv-action: #235cc3;
+    -nv-actionHover: #184da8;
+    -nv-thumb: #b9c5d5;
+    -nv-literal: #19715b;
+    -nv-num: #a45118;
+    -nv-danger: #b62c42;
+    -nv-good: #22845d;
+}

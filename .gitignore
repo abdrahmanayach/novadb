@@ -1,0 +1,64 @@
+# NovaDB user data, exports and local preferences
+*.nova
+*.nova.lock
+*.nova.*.bak
+*.v1.bak
+*.pending
+.studio-theme
+*.csv
+!examples/**/*.csv
+!**/src/test/resources/**/*.csv
+
+# Other local database files and backups
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.bak
+
+# Maven, compiled classes and packaged distributions
+target/
+out/
+build/
+/dist/
+/release/
+/NovaDB Studio/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+*.war
+*.exe
+*.msi
+*.dll
+*.zip
+*.tar.gz
+*.jmod
+
+# IDE and OS metadata
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.settings/
+.classpath
+.project
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs, temporary files and local secrets
+*.log
+*.tmp
+*.swp
+*.hprof
+hs_err_pid*
+.env
+.env.*
+!.env.example
+*.local.properties
+*.jks
+*.p12
+*.key
+*.pem
