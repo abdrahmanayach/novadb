@@ -2,7 +2,9 @@ package dev.novadb.studio;
 
 import dev.novadb.Column;
 import dev.novadb.Database;
+import dev.novadb.Keys;
 import dev.novadb.sql.SqlEngine;
+import dev.novadb.sql.SqlScript;
 import dev.novadb.sql.SqlResult;
 
 import java.io.IOException;
@@ -12,7 +14,9 @@ import java.util.List;
 
 /** All methods run on the database worker. UI code receives immutable snapshots. */
 final class Workspace implements AutoCloseable {
-    record Table(String name, List<Column> columns) {}
+    record Table(String name, List<Column> columns, Keys keys, List<dev.novadb.Index> indexes) {
+        Table(String name, List<Column> columns) { this(name, columns, Keys.EMPTY, List.of()); }
+    }
     record Connection(Path file, List<Table> tables) {}
     record Execution(SqlResult result, List<Table> tables, long nanos) {}
 
@@ -49,8 +53,34 @@ final class Workspace implements AutoCloseable {
         return new Execution(result, catalog(db), System.nanoTime() - start);
     }
 
+    record Batch(Execution execution, String failure) {}
+
+    Batch batch(List<SqlScript.Part> parts) throws IOException {
+        long start = System.nanoTime();
+        var engine = new SqlEngine(db);
+        SqlResult last = null;
+        int done = 0;
+        for (var part : parts) {
+            try {
+                last = engine.execute(part.sql());
+                done++;
+            } catch (IOException | IllegalArgumentException failure) {
+                if (done == 0) throw failure;
+                String message = "Statement " + (done + 1) + " failed. " + done
+                        + " completed. Earlier writes were saved. " + failure.getMessage();
+                return new Batch(new Execution(last, catalog(db), System.nanoTime() - start), message);
+            }
+        }
+        return new Batch(new Execution(last, catalog(db), System.nanoTime() - start), null);
+    }
+
     private static List<Table> catalog(Database database) {
-        return database.tableNames().stream().map(n -> new Table(n, database.columns(n))).toList();
+        var tables = new java.util.ArrayList<Table>();
+        var indexes = database.indexes();
+        database.tableNames().forEach(n -> tables.add(new Table(n, database.columns(n), database.keys(n),
+                indexes.stream().filter(index -> index.table().equals(n)).toList())));
+        database.views().keySet().stream().sorted().forEach(n -> tables.add(new Table(n, List.of())));
+        return List.copyOf(tables);
     }
 
     @Override public void close() throws IOException {

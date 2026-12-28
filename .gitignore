@@ -1,6 +1,7 @@
 # NovaDB user data, exports and local preferences
 *.nova
 *.nova.lock
+*.nova.rollback
 *.nova.*.bak
 *.v1.bak
 *.pending

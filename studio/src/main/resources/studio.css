@@ -30,7 +30,7 @@
 .button:focus-visible, .menu-button:focus-visible { -fx-border-color: -nv-accent; }
 .button:disabled { -fx-opacity: .48; }
 .menu-button > .label, .menu-button > .arrow-button { -fx-padding: 0 4; }
-.menu-button .arrow { -fx-background-color: -nv-muted; }
+.context-menu .menu-up-arrow, .context-menu .menu-down-arrow, .menu-button .arrow { -fx-background-color: -nv-muted; }
 .button.primary {
     -fx-background-color: -nv-action; -fx-text-fill: white;
     -fx-font-weight: bold; -fx-padding: 5 15;
@@ -238,3 +238,5 @@
 .form .preview .scroll-pane, .form .preview .viewport, .form .preview .content {
     -fx-background-color: -nv-panel; -fx-border-width: 0;
 }
+
+.code-area .syntax-error { -rtfx-underline-color: #e05656; -rtfx-underline-width: 2px; -rtfx-underline-wave-radius: 2px; }

@@ -11,13 +11,24 @@ import org.fxmisc.flowless.VirtualizedScrollPane;
 
 final class Editor {
     private static final Pattern TOKEN = Pattern.compile(
-            "(?<comment>--[^\\n]*)|(?<string>'(?:''|[^'])*+')|(?<number>\\b\\d+(?:\\.\\d+)?\\b)|"
-            + "(?<keyword>\\b(?:select|from|where|order|by|asc|desc|limit|insert|into|values|create|table|integer|int|text|bigint|boolean|double|decimal|varchar|date|datetime|blob|update|set|delete|drop|alter|add|column|truncate|primary|key|unique|default|check|references|autoincrement|is|not|null|true|false)\\b)",
+            "(?<comment>--[^\\n]*|/\\*[\\s\\S]*?\\*/)|(?<string>'(?:''|[^'])*+')|(?<number>\\b\\d+(?:\\.\\d+)?\\b)|"
+            + "(?<keyword>\\b(?:"+ SqlTools.WORDS.replace(" ", "|") +")\\b)",
             Pattern.CASE_INSENSITIVE);
     final CodeArea area = new CodeArea();
     final VirtualizedScrollPane<CodeArea> pane = new VirtualizedScrollPane<>(area);
 
-    Editor() {
+    private final ContextMenu suggestions = new ContextMenu();
+    private final java.util.function.Supplier<List<Workspace.Table>> catalog;
+
+    Editor(java.util.function.Supplier<List<Workspace.Table>> catalog) {
+        this.catalog = catalog;
+        area.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, event -> {
+            if (!event.isShortcutDown() || !area.isEditable()) return;
+            if (event.getCode() == javafx.scene.input.KeyCode.SPACE) complete();
+            else if (event.isShiftDown() && event.getCode() == javafx.scene.input.KeyCode.F) format();
+            else return;
+            event.consume();
+        });
         area.setParagraphGraphicFactory(LineNumberFactory.get(area));
         area.setAccessibleText("SQL editor");
         area.plainTextChanges().subscribe(change -> highlight());
@@ -28,11 +39,53 @@ final class Editor {
         item(menu, "Copy", area::copy);
         item(menu, "Paste", area::paste);
         item(menu, "Select all", area::selectAll);
+        item(menu, "Complete SQL    Ctrl+Space", this::complete);
+        item(menu, "Format SQL    Ctrl+Shift+F", this::format);
         area.setContextMenu(menu);
+    }
+
+    private void format() {
+        if (!area.isEditable()) return;
+        if (area.getSelectedText().isEmpty()) area.replaceText(SqlTools.format(area.getText()));
+        else area.replaceSelection(SqlTools.format(area.getSelectedText()));
+    }
+
+    private void complete() {
+        if (!area.isEditable()) return;
+        int caret = area.getCaretPosition();
+        var result = SqlTools.complete(area.getText(), caret, catalog.get());
+        suggestions.getItems().clear();
+        for (String option : result.options()) {
+            item(suggestions, option, () -> {
+                area.replaceText(result.start(), caret, option);
+                area.requestFocus();
+            });
+        }
+        if (!result.options().isEmpty()) area.getCaretBounds().ifPresent(bounds ->
+                suggestions.show(area, bounds.getMinX(), bounds.getMaxY() + 3));
+    }
+
+    void mark(int start, String message) {
+        var position = Pattern.compile("line (\\d+), column (\\d+)").matcher(message);
+        if (!position.find() || area.getLength() == 0) return;
+        String text = area.getText();
+        int offset = start;
+        for (int line = 1; line < Integer.parseInt(position.group(1)); line++) {
+            int next = text.indexOf('\n', offset);
+            if (next < 0) return;
+            offset = next + 1;
+        }
+        offset = Math.min(text.length() - 1, offset + Integer.parseInt(position.group(2)) - 1);
+        int end = offset + 1;
+        while (end < text.length() && Character.isJavaIdentifierPart(text.charAt(end))) end++;
+        area.setStyle(offset, end, List.of("syntax-error"));
+        area.moveTo(offset);
+        area.requestFollowCaret();
     }
 
     private void item(ContextMenu menu, String text, Runnable action) {
         var item = new MenuItem(text);
+        item.setMnemonicParsing(false);
         item.setOnAction(e -> action.run());
         menu.getItems().add(item);
     }

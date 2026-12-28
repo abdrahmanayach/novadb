@@ -20,6 +20,13 @@ import java.util.stream.Collectors;
 import static dev.novadb.studio.Ui.*;
 
 final class Results extends VBox {
+    private static final int PAGE_SIZE = 100;
+    private final java.util.ArrayList<List<Object>> all = new java.util.ArrayList<>();
+    private final Button previous = new Button("‹");
+    private final Button next = new Button("›");
+    private final Label pageNumber = label("", "muted");
+    private final HBox pages = new HBox(4, previous, pageNumber, next);
+    private int page;
     private final Label count = label("", "muted");
     private final TableView<List<Object>> grid = new TableView<>();
     private final Label message = label("", "message");
@@ -34,6 +41,7 @@ final class Results extends VBox {
     private final HBox pendingBar = bar("pending", changes, space(), revert, commit);
     final SimpleBooleanProperty dirty = new SimpleBooleanProperty();
     private SqlResult source;
+    private dev.novadb.Keys keys = dev.novadb.Keys.EMPTY;
     private Edits edits;
     private long elapsed;
 
@@ -48,7 +56,7 @@ final class Results extends VBox {
         commit.getStyleClass().add("primary");
         commit.setOnAction(e -> persist.run());
         revert.setOnAction(e -> {
-            display(source, elapsed);
+            display(source, elapsed, keys);
             feedback.info("Pending changes reverted");
         });
         rows.getItems().addAll(action("Add row", () -> edit(-1, 0)),
@@ -86,14 +94,49 @@ final class Results extends VBox {
         copy.setTooltip(new Tooltip("Copy selected rows or all rows with headings"));
         message.setWrapText(true);
         VBox.setVgrow(content, Priority.ALWAYS);
-        count.visibleProperty().bind(widthProperty().greaterThan(615));
+        count.visibleProperty().bind(widthProperty().greaterThan(javafx.beans.binding.Bindings.when(pages.visibleProperty()).then(805).otherwise(615)));
         count.managedProperty().bind(count.visibleProperty());
+        pages.setAlignment(javafx.geometry.Pos.CENTER);
+        pages.managedProperty().bind(pages.visibleProperty());
+        previous.setGraphic(icon(Icon.RIGHT));
+        previous.getGraphic().setRotate(180);
+        next.setGraphic(icon(Icon.RIGHT));
+        for (Button button : List.of(previous, next)) {
+            button.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+            button.setMinWidth(28);
+        }
+        previous.setAccessibleText("Previous results page");
+        next.setAccessibleText("Next results page");
+        previous.setOnAction(e -> showPage(page - 1));
+        next.setOnAction(e -> showPage(page + 1));
+        grid.setSortPolicy(view -> {
+            if (view.getComparator() != null) {
+                all.sort(view.getComparator());
+                showPage(0);
+            }
+            return true;
+        });
         getChildren().addAll(bar("tools", icon(Icon.TABLE), label("Results", "heading"),
-                count, space(), rows, copy, export), content, pendingBar);
+                count, space(), pages, rows, copy, export), content, pendingBar);
         notice("Run a query to see results.", false);
     }
 
+    private void showPage(int requested) {
+        int last = Math.max(0, (all.size() - 1) / PAGE_SIZE);
+        page = Math.clamp(requested, 0, last);
+        int start = page * PAGE_SIZE;
+        grid.getSelectionModel().clearSelection();
+        grid.getItems().setAll(all.subList(start, Math.min(start + PAGE_SIZE, all.size())));
+        grid.scrollTo(0);
+        pages.setVisible(last > 0);
+        previous.setDisable(page == 0);
+        next.setDisable(page == last);
+        pageNumber.setText((page + 1) + " / " + (last + 1));
+    }
+
     void notice(String text, boolean error) {
+        all.clear();
+        pages.setVisible(false);
         source = null;
         edits = null;
         dirty.set(false);
@@ -110,7 +153,8 @@ final class Results extends VBox {
         export.setDisable(true);
     }
 
-    void display(SqlResult result, long nanos) {
+    void display(SqlResult result, long nanos, dev.novadb.Keys keys) {
+        this.keys = keys;
         if (result.columns().isEmpty()) {
             notice(result.message(), false);
             return;
@@ -135,8 +179,9 @@ final class Results extends VBox {
         grid.setColumnResizePolicy(result.columns().size() > 5
                 ? TableView.UNCONSTRAINED_RESIZE_POLICY : TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
         if (!reuse) configureColumns(result);
-        grid.setItems(FXCollections.observableArrayList(result.rows()));
-        grid.scrollTo(0);
+        all.clear();
+        all.addAll(result.rows());
+        showPage(0);
         rows.setText(result.table() == null ? "Read only" : "Rows");
     }
 
@@ -146,6 +191,12 @@ final class Results extends VBox {
             var field = result.columns().get(i);
             var column = new TableColumn<List<Object>, Object>(field.name());
             column.setReorderable(false);
+            column.setComparator((a, b) -> {
+                if (a instanceof Number && b instanceof Number)
+                    return new java.math.BigDecimal(a.toString()).compareTo(new java.math.BigDecimal(b.toString()));
+                if (a == null || b == null || a.getClass() == b.getClass()) return dev.novadb.Values.compare(a, b);
+                return a.toString().compareTo(b.toString());
+            });
             if (result.columns().size() > 1 && (field.name().equals("id") || field.primary())) column.setMaxWidth(130);
             column.setMinWidth(field.type() == dev.novadb.Column.Type.INTEGER ? 73 : 117);
             column.setPrefWidth(field.type() == dev.novadb.Column.Type.INTEGER ? 112 : 210);
@@ -188,7 +239,7 @@ final class Results extends VBox {
     }
 
     private void structure() {
-        Forms.structure(getScene().getWindow(), source.table(), source.columns());
+        Forms.structure(getScene().getWindow(), source.table(), source.columns(), keys);
     }
 
     private void editSelected() {
@@ -205,9 +256,13 @@ final class Results extends VBox {
             }
             edits.replace(before, after);
             if (index < 0) {
-                grid.getItems().add(after);
+                all.add(after);
+                showPage(Integer.MAX_VALUE);
                 grid.scrollTo(grid.getItems().size()-1);
-            } else grid.getItems().set(index, after);
+            } else {
+                all.set(page * PAGE_SIZE + index, after);
+                grid.getItems().set(index, after);
+            }
             changed();
             feedback.info(!dirty.get() ? "Original values restored" :
                     index < 0 ? "New row pending · Save to add it" : "Edit pending · Save to update the row");
@@ -220,7 +275,8 @@ final class Results extends VBox {
                 "Mark " + indexes.size() + (indexes.size() == 1 ? " row" : " rows")
                         + " in " + source.table() + " for deletion?\n\n"
                         + "You can revert this change until you save.", "Mark for deletion")) return;
-        for (int index : indexes.reversed()) edits.replace(grid.getItems().remove(index), null);
+        for (int index : indexes.reversed()) edits.replace(all.remove(page * PAGE_SIZE + index), null);
+        showPage(page);
         feedback.info(edits.count() == 0 ? "Unsaved rows removed" :
                 indexes.size() + (indexes.size() == 1 ? " row removed" : " rows removed") + " · Save to confirm");
         changed();
@@ -228,7 +284,8 @@ final class Results extends VBox {
 
     void append(List<List<Object>> imported) {
         for (var row : imported) edits.replace(null, row);
-        grid.getItems().addAll(imported);
+        all.addAll(imported);
+        showPage(Integer.MAX_VALUE);
         grid.scrollTo(grid.getItems().size() - 1);
         changed();
     }
@@ -239,7 +296,7 @@ final class Results extends VBox {
         commit.setMinWidth(Region.USE_PREF_SIZE);
         revert.setMinWidth(Region.USE_PREF_SIZE);
         dirty.set(edits.count() != 0);
-        int total = grid.getItems().size();
+        int total = all.size();
         count.setText(total + (total == 1 ? " row" : " rows"));
         copy.setDisable(dirty.get());
         export.setDisable(dirty.get());
@@ -248,7 +305,7 @@ final class Results extends VBox {
 
     String table() { return source.table(); }
     List<Column> columns() { return source.columns(); }
-    List<Database.Change> changes() { return edits.changes(grid.getItems()); }
+    List<Database.Change> changes() { return edits.changes(all); }
 
     private List<String> headers() {
         return grid.getColumns().stream().map(TableColumn::getText).toList();
@@ -257,7 +314,7 @@ final class Results extends VBox {
     private void copy() {
         if (!grid.isVisible() || dirty.get()) return;
         var selected = grid.getSelectionModel().getSelectedItems();
-        var rows = selected.isEmpty() ? grid.getItems() : selected;
+        var rows = selected.isEmpty() ? all : selected;
         var text = new StringBuilder(String.join("\t", headers()));
         for (var row : rows) {
             text.append('\n').append(row.stream().map(v -> v == null ? "NULL" : v.toString()).collect(Collectors.joining("\t")));
@@ -284,7 +341,6 @@ final class Results extends VBox {
     }
 
     Export snapshot() {
-        return new Export(headers(), List.copyOf(grid.getItems()));
+        return new Export(headers(), List.copyOf(all));
     }
 }
-

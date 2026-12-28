@@ -19,15 +19,17 @@ import static java.nio.file.StandardCopyOption.ATOMIC_MOVE;
 import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 
-/** Version 2 stores a complete catalog and all rows in a single checksummed snapshot. */
+/** Version 3 adds optional keys and views to a complete catalog and all rows in a single checksummed snapshot. */
 final class Snapshot {
     private static final int MAGIC = 0x4E4F5641; // NOVA
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final long SIZE_LIMIT = 16 * 1024 * 1024;
 
     private Snapshot() {}
 
-    static void write(Path path, Map<String, Table> tables) throws IOException {
+    static void write(Path path, Map<String, Table> tables, Map<String, String> views) throws IOException {
+        int version = views.isEmpty() && tables.values().stream().allMatch(t -> t.keys.equals(Keys.EMPTY))
+                ? 2 : VERSION;
         Path temp = Files.createTempFile(path.getParent(), "nova-", ".pending");
         try {
             try (FileChannel file = FileChannel.open(temp, WRITE)) {
@@ -35,18 +37,26 @@ final class Snapshot {
                 var buffer = new BufferedOutputStream(Channels.newOutputStream(file));
                 var out = new DataOutputStream(new CheckedOutputStream(buffer, crc));
                 out.writeInt(MAGIC);
-                out.writeInt(VERSION);
+                out.writeInt(version);
                 out.writeInt(tables.size());
                 for (var entry : tables.entrySet()) {
                     out.writeUTF(entry.getKey());
                     writeTable(out, entry.getValue());
+                    if (version >= 3) writeKeys(out, entry.getValue().keys);
+                }
+                if (version >= 3) {
+                    out.writeInt(views.size());
+                    for (var view : views.entrySet()) {
+                        out.writeUTF(view.getKey());
+                        out.writeUTF(view.getValue());
+                    }
                 }
                 out.writeInt((int) crc.getValue());
                 out.flush();
                 if (file.size() > SIZE_LIMIT) throw new IOException("Snapshot exceeds 16 MiB");
                 file.force(true);
             }
-            backupLegacyFile(path);
+            backupLegacyFile(path, version);
             Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING);
         } catch (IOException | RuntimeException failure) {
             try {
@@ -59,20 +69,59 @@ final class Snapshot {
     }
 
     /** Keep the original bytes on upgrade. Never overwrite a previous backup. */
-    private static void backupLegacyFile(Path path) throws IOException {
+    static void backupLegacyFile(Path path, int version) throws IOException {
         if (Files.notExists(path)) return;
+        int previous;
         try (var header = new DataInputStream(Files.newInputStream(path))) {
-            if (header.readInt() != MAGIC || header.readInt() != 1) return;
+            if (header.readInt() != MAGIC) throw new IOException("Invalid header");
+            previous = header.readInt();
+            if (previous >= version) return;
         }
-        Path backup = path.resolveSibling(path.getFileName() + ".v1.bak");
+        Path backup = path.resolveSibling(path.getFileName() + ".v" + previous + ".bak");
         if (Files.exists(backup)) {
             if (Files.mismatch(backup, path) == -1) return;
-            backup = path.resolveSibling(path.getFileName() + "." + java.util.UUID.randomUUID() + ".v1.bak");
+            backup = path.resolveSibling(path.getFileName() + "." + java.util.UUID.randomUUID() + ".v" + previous + ".bak");
         }
         Files.copy(path, backup);
         try (FileChannel saved = FileChannel.open(backup, WRITE)) {
             saved.force(true);
         }
+    }
+
+    static void writeSchema(DataOutputStream out, Table table) throws IOException {
+        var schema = new Table(table.columns, table.keys);
+        schema.sequence = table.sequence;
+        writeTable(out, schema);
+        writeKeys(out, table.keys);
+    }
+
+    static Table readSchema(DataInputStream in) throws IOException {
+        Table table = readTable(in, VERSION);
+        if (!table.rows.isEmpty()) throw new IOException("Unexpected inline rows");
+        return table;
+    }
+
+    private static void writeKeys(DataOutputStream out, Keys keys) throws IOException {
+        out.writeUTF(String.join(",", keys.primary()));
+        out.writeInt(keys.foreign().size());
+        for (var fk : keys.foreign()) {
+            out.writeUTF(String.join(",", fk.local()));
+            out.writeUTF(fk.parent());
+            out.writeUTF(String.join(",", fk.remote()));
+            out.writeBoolean(fk.update());
+            out.writeBoolean(fk.delete());
+        }
+    }
+
+    private static Keys readKeys(DataInputStream in) throws IOException {
+        String primary = in.readUTF();
+        var foreign = new ArrayList<Keys.Foreign>();
+        int count = readCount(in);
+        for (int i = 0; i < count; i++) {
+            foreign.add(new Keys.Foreign(java.util.List.of(in.readUTF().split(",")), in.readUTF(),
+                    java.util.List.of(in.readUTF().split(",")), in.readBoolean(), in.readBoolean()));
+        }
+        return new Keys(primary.isEmpty() ? java.util.List.of() : java.util.List.of(primary.split(",")), foreign);
     }
 
     private static void writeTable(DataOutputStream out, Table table) throws IOException {
@@ -129,7 +178,7 @@ final class Snapshot {
         return new Column(name, type, length, required, unique, primary, auto, fallback, ref, check);
     }
 
-    static Map<String, Table> read(Path path) throws IOException {
+    static Map<String, Table> read(Path path, Map<String, String> views) throws IOException {
         if (Files.size(path) > SIZE_LIMIT) throw new IOException("Snapshot exceeds 16 MiB");
         byte[] bytes = Files.readAllBytes(path);
         if (bytes.length < 16) throw new IOException("Truncated NovaDB file");
@@ -142,7 +191,7 @@ final class Snapshot {
         var in = new DataInputStream(new ByteArrayInputStream(bytes, 0, payload));
         if (in.readInt() != MAGIC) throw new IOException("Invalid NovaDB signature");
         int version = in.readInt();
-        if (version != 1 && version != VERSION) throw new IOException("Unsupported NovaDB version");
+        if (version < 1 || version > VERSION) throw new IOException("Unsupported NovaDB version");
         var tables = new LinkedHashMap<String, Table>();
         try {
             int count = readCount(in);
@@ -151,6 +200,15 @@ final class Snapshot {
                 Column.validateName(name);
                 if (tables.containsKey(name)) throw new IOException("Duplicate table");
                 tables.put(name, readTable(in, version));
+            }
+            if (version >= 3) {
+                int viewCount = readCount(in);
+                for (int i = 0; i < viewCount; i++) {
+                    String name = in.readUTF();
+                    Column.validateName(name);
+                    if (tables.containsKey(name) || views.put(name, in.readUTF()) != null)
+                        throw new IOException("Duplicate view");
+                }
             }
             Table.validate(tables);
         } catch (IllegalArgumentException invalid) {
@@ -168,7 +226,7 @@ final class Snapshot {
             columns.add(readColumn(in, version));
         }
         var table = new Table(columns);
-        if (version == VERSION) table.sequence = in.readLong();
+        if (version >= 2) table.sequence = in.readLong();
         int count = readCount(in);
         for (int i = 0; i < count; i++) {
             var row = new ArrayList<>();
@@ -181,7 +239,11 @@ final class Snapshot {
             }
             table.append(row);
         }
-        return table;
+        if (version < 3) return table;
+        var result = new Table(columns, readKeys(in));
+        result.sequence = table.sequence;
+        result.rows.addAll(table.rows);
+        return result;
     }
 
     private static int readCount(DataInputStream in) throws IOException {
@@ -190,4 +252,3 @@ final class Snapshot {
         return count;
     }
 }
-

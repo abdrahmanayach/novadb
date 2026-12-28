@@ -36,6 +36,14 @@ public class GridCheck {
         menu.hide();
         item.fire();
     }
+    static void storage(String title) {
+        var menu = (MenuButton)stage.getScene().lookup("#storage");
+        menu.show();
+        var item = menu.getItems().stream().filter(i -> title.equals(i.getText())).findFirst().orElseThrow();
+        menu.hide();
+        item.fire();
+    }
+
     static TableView<?> grid() {
         return (TableView<?>)stage.getScene().lookup(".table-view");
     }
@@ -72,7 +80,8 @@ public class GridCheck {
         timer.setOnFinished(e -> Platform.runLater(() -> {
             try {
                 System.out.println("Step " + i);
-                if(i < 39) step(i+1);
+                if(i < 56) step(i+1);
+                var editor = (org.fxmisc.richtext.CodeArea) stage.getScene().lookup(".code-area");
                 switch(i) {
                     case 0 -> {
                         check(grid().getItems().size()==18);
@@ -129,7 +138,6 @@ public class GridCheck {
                     case 26 -> {
                         feedback("1 row deleted");
                         check(grid().getItems().isEmpty());
-                        var editor = (org.fxmisc.richtext.CodeArea)stage.getScene().lookup(".code-area");
                         editor.replaceText("CREATE TABLE required_fields (id INT NOT NULL, name TEXT NOT NULL);");
                         click("Run");
                     }
@@ -184,7 +192,85 @@ public class GridCheck {
                     }
                     case 37 -> {verifyThumb();snap("workspace");click("Query history");}
                     case 38 -> {snap("history-dark");click("Cancel");}
-                    case 39 -> {app.stop();stage.close();Platform.exit();System.out.println("PASS: history search, new tab, progress, scrollbar states");}
+                    case 39 -> {
+                        System.out.println("PASS: history search, new tab, progress, scrollbar states");
+                        editor.replaceText("select 'x;y'; select a.name, b.id as colleague from employees a cross join employees b order by a.name, b.id");
+                        editor.getContextMenu().getItems().stream().filter(item -> item.getText().startsWith("Format SQL"))
+                                .findFirst().orElseThrow().fire();
+                        check(editor.getText().contains("\nFROM employees"));
+                        click("Run");
+                    }
+                    case 40 -> {
+                        check(grid().getItems().size() == 100);
+                        snap("pages-dark");
+                        click("›");
+                    }
+                    case 41 -> {click("›"); click("›"); check(grid().getItems().size() == 24); switchTheme("light");}
+                    case 42 -> {
+                        snap("pages-light");
+                        click("‹");
+                        check(grid().getItems().size() == 100);
+                        editor.replaceText("select name from employees where id = @");
+                        click("Run");
+                    }
+                    case 43 -> {
+                        check(!grid().isVisible() && editor.getStyleOfChar(editor.getLength()-1).contains("syntax-error"));
+                        snap("sql-error");
+                        editor.replaceText("select e.na from employees e");
+                        editor.moveTo(11);
+                        editor.requestFocus();
+                    }
+                    case 44 -> editor.fireEvent(new javafx.scene.input.KeyEvent(javafx.scene.input.KeyEvent.KEY_PRESSED,
+                            "", "", javafx.scene.input.KeyCode.SPACE, false, true, false, false));
+                    case 45 -> {
+                        var menu = Window.getWindows().stream().filter(w -> w instanceof ContextMenu)
+                                .map(w -> (ContextMenu)w).filter(ContextMenu::isShowing).findFirst().orElseThrow();
+                        menu.getItems().stream().filter(item -> item.getText().equals("name")).findFirst().orElseThrow().fire();
+                        menu.hide();
+                        check(editor.getText().equals("select e.name from employees e"));
+                        editor.replaceText("select department, count(*) as staff, avg(salary) as mean_salary\n"
+                                + "from employees group by department order by staff desc");
+                        click("Run");
+                    }
+                    case 46 -> {check(grid().getItems().size()==5);snap("groups");}
+                    case 47 -> storage("New index…");
+                    case 48 -> {
+                        nodes(TextField.class,".text-field").getFirst().setText("employee_lookup");
+                        var checks = nodes(CheckBox.class, ".check-box");
+                        for (String name : List.of("department", "salary"))
+                            checks.stream().filter(c -> name.equals(c.getText())).findFirst().orElseThrow().fire();
+                        snap("index-create");
+                        click("Review SQL");
+                    }
+                    case 49 -> {
+                        check(editor.getText().equals("CREATE INDEX employee_lookup ON employees (department, salary);"));
+                        click("Run");
+                    }
+                    case 50 -> storage("Show indexes");
+                    case 51 -> {
+                        check(grid().getItems().toString().contains("employee_lookup"));
+                        snap("indexes");
+                        switchTheme("dark");
+                        storage("Storage statistics");
+                    }
+                    case 52 -> {
+                        check(grid().getItems().toString().contains("Free pages"));
+                        snap("storage");
+                        storage("Check database");
+                    }
+                    case 53 -> {
+                        feedback("Database integrity check passed");
+                        storage("Compact database…");
+                    }
+                    case 54 -> click("Apply changes");
+                    case 55 -> feedback("Database compacted");
+                    case 56 -> {
+                        System.out.println("PASS: index creation, storage, check and compaction");
+                        app.stop();
+                        stage.close();
+                        Platform.exit();
+                        System.out.println("PASS: scripts, formatter, pages, syntax marker, completion, aggregates");
+                    }
                 }
             }catch(Throwable failure){failure.printStackTrace();System.exit(1);}
         }));
@@ -198,4 +284,3 @@ public class GridCheck {
         Platform.startup(()->{app=new Studio();stage=new Stage();app.start(stage);step(0);});
     }
 }
-

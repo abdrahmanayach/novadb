@@ -1,6 +1,7 @@
 package dev.novadb.studio;
 
-import dev.novadb.sql.SqlEngine;
+import dev.novadb.sql.SqlScript;
+import java.util.List;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Orientation;
@@ -31,8 +32,8 @@ public final class Studio extends Application {
     private final Button newQuery = button("", Icon.ADD, () -> addQuery(""));
     private int queryNumber;
     private Path activeFile;
-    private Editor editor = new Editor();
-    private final Explorer explorer = new Explorer(this::browse);
+    private final Explorer explorer = new Explorer(this::browse, this::addQuery, this::maintenance);
+    private Editor editor = new Editor(explorer::catalog);
     private final Feedback feedback = new Feedback();
     private final Results results = new Results(this::export, this::saveChanges, this::importCsv, feedback);
     private final Button designer = button("New table", Icon.TABLE, this::design);
@@ -146,7 +147,7 @@ public final class Studio extends Application {
     }
 
     private void addQuery(String text) {
-        var page = new Editor();
+        var page = new Editor(explorer::catalog);
         var tab = new Tab("Query " + ++queryNumber);
         tab.setGraphic(icon(Icon.CODE));
         tab.setUserData(page);
@@ -158,6 +159,9 @@ public final class Studio extends Application {
         tab.closableProperty().bind(javafx.beans.binding.Bindings.size(tabs.getTabs()).greaterThan(1));
         page.area.caretPositionProperty().addListener((o, old, value) -> {
             if (page == editor) updatePosition();
+        });
+        page.area.plainTextChanges().subscribe(change -> {
+            if (page == editor) Platform.runLater(this::updatePosition);
         });
         tabs.getTabs().add(tab);
         tabs.getSelectionModel().select(tab);
@@ -265,6 +269,12 @@ public final class Studio extends Application {
         execute(false);
     }
 
+    private void maintenance(String sql) {
+        if (!connected || busy || results.dirty.get()) return;
+        addQuery(sql);
+        execute(true);
+    }
+
     private void design() {
         Forms.design(window).ifPresent(sql -> {
             addQuery(sql);
@@ -304,24 +314,43 @@ public final class Studio extends Application {
     private void execute(boolean manual) {
         if (!connected || busy || results.dirty.get()) return;
         String sql = editor.area.getSelectedText();
+        int start = sql.isBlank() ? 0 : editor.area.getSelection().getStart();
         if (sql.isBlank()) sql = editor.area.getText();
+        List<SqlScript.Part> parts;
         try {
-            String warning = SqlEngine.confirmation(sql);
-            if (warning != null && !Forms.confirm(window, warning, "Apply changes")) return;
+            parts = SqlScript.parse(sql);
         } catch (IllegalArgumentException error) {
+            editor.mark(start + (error instanceof SqlScript.Syntax syntax ? syntax.start : 0), error.getMessage());
             results.notice(error.getMessage(), true);
             status.setText("Check the SQL syntax");
             return;
         }
+        for (var part : parts) {
+            if (part.warning() != null && !Forms.confirm(window, part.warning(), "Apply changes")) return;
+        }
         if (manual) activity.start();
-        refresh(sql, "Query completed", !manual);
+        String completion = parts.size() == 1 ? "Query completed" : parts.size() + " statements · last result";
+        refresh(sql, parts, completion, !manual);
     }
 
     private void refresh(String statement, String completion, boolean focusEditor) {
-        submit("Running…", () -> workspace.execute(statement), execution -> {
-            displayedQuery = statement;
-            results.display(execution.result(), execution.nanos());
+        refresh(statement, SqlScript.parse(statement), completion, focusEditor);
+    }
+
+    private void refresh(String statement, List<SqlScript.Part> parts, String completion, boolean focusEditor) {
+        submit("Running…", () -> workspace.batch(parts), batch -> {
+            var execution = batch.execution();
             explorer.update(execution.tables());
+            if (batch.failure() != null) {
+                results.notice(batch.failure(), true);
+                status.setText("Script stopped");
+                return;
+            }
+            // Saving grid edits must never rerun an earlier mutation from the script.
+            displayedQuery = parts.getLast().sql();
+            var keys = execution.tables().stream().filter(t -> t.name().equals(execution.result().table()))
+                    .map(Workspace.Table::keys).findFirst().orElse(dev.novadb.Keys.EMPTY);
+            results.display(execution.result(), execution.nanos(), keys);
             recent.remember(statement, execution);
             history.setDisable(false);
             if (execution.result().columns().isEmpty()) feedback.success(execution.result().message());
@@ -411,5 +440,3 @@ public final class Studio extends Application {
         worker.shutdown();
     }
 }
-
-

@@ -35,7 +35,7 @@ final class Lexer {
             }
             return new Token(Kind.NUMBER, sql.substring(start, cursor), start);
         }
-        if ("(),;*-=<>!".indexOf(c) < 0) throw error(start, "Unexpected character " + c);
+        if ("(),;*-=<>!.+/%".indexOf(c) < 0) throw error(start, "Unexpected character " + c);
         if (cursor < sql.length() && "<>!".indexOf(c) >= 0) {
             char next = sql.charAt(cursor);
             if (next == '=' || (c == '<' && next == '>')) cursor++;
@@ -47,6 +47,10 @@ final class Lexer {
         while (cursor < sql.length()) {
             if (Character.isWhitespace(sql.charAt(cursor))) {
                 cursor++;
+            } else if (sql.startsWith("/*", cursor)) {
+                int end = sql.indexOf("*/", cursor + 2);
+                if (end < 0) throw error(cursor, "Unterminated comment");
+                cursor = end + 2;
             } else if (sql.startsWith("--", cursor)) {
                 while (cursor < sql.length() && "\r\n".indexOf(sql.charAt(cursor)) < 0) cursor++;
             } else {

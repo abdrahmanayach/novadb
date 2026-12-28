@@ -210,7 +210,7 @@ final class Forms {
                 () -> readers.stream().map(Supplier::get).toList());
     }
 
-    static void structure(Window owner, String table, List<Column> columns) {
+    static void structure(Window owner, String table, List<Column> columns, dev.novadb.Keys keys) {
         var fields = new VBox(12);
         fields.setPadding(new Insets(14));
         for (var c : columns) {
@@ -227,7 +227,60 @@ final class Forms {
             fields.getChildren().add(new VBox(3, bar("input", label(c.name(), "strong"),
                     space(), label(c.displayType(), "type")), line));
         }
+        if (!keys.primary().isEmpty()) {
+            var description = label("Primary key (" + String.join(", ", keys.primary()) + ")", "strong");
+            description.setWrapText(true);
+            fields.getChildren().add(description);
+        }
+        for (var fk : keys.foreign()) {
+            var description = label("Foreign key (" + String.join(", ", fk.local()) + ") references "
+                    + fk.parent() + " (" + String.join(", ", fk.remote()) + ")"
+                    + (fk.update() ? " · Cascade updates" : "") + (fk.delete() ? " · Cascade deletes" : ""), "muted");
+            description.setWrapText(true);
+            fields.getChildren().add(description);
+        }
         show(owner, "Table structure — " + table, scroll(fields, 450, 310), "Done", () -> true);
+    }
+
+    static Optional<String> index(Window owner, List<Workspace.Table> catalog) {
+        var table = new ComboBox<String>();
+        table.getItems().setAll(catalog.stream().filter(t -> !t.columns().isEmpty()).map(Workspace.Table::name).toList());
+        table.setMaxWidth(Double.MAX_VALUE);
+        var name = new TextField();
+        name.setPromptText("Index name");
+        name.setAccessibleText("Index name");
+        var unique = new CheckBox("Require unique values");
+        var fields = new VBox(8);
+        fields.setPadding(new Insets(10));
+        var selected = new ArrayList<String>();
+        var order = label("Select columns in key order", "muted");
+        order.setWrapText(true);
+        order.setMaxWidth(370);
+        table.valueProperty().addListener((obs, previous, target) -> {
+            fields.getChildren().clear();
+            selected.clear();
+            order.setText("Select columns in key order");
+            var schema = catalog.stream().filter(t -> t.name().equals(target)).findFirst().orElseThrow();
+            for (var column : schema.columns()) {
+                var check = new CheckBox(column.name());
+                check.setMnemonicParsing(false);
+                check.selectedProperty().addListener((o, old, value) -> {
+                    if (value) selected.add(column.name());
+                    else selected.remove(column.name());
+                    order.setText(selected.isEmpty() ? "Select columns in key order" : String.join(" → ", selected));
+                });
+                fields.getChildren().add(check);
+            }
+        });
+        table.getSelectionModel().selectFirst();
+        var body = new VBox(10, label("Table", "strong"), table, name, unique,
+                label("Columns", "strong"), scroll(fields, 370, 155), order);
+        return show(owner, "New index", body, "Review SQL", () -> {
+            String index = identifier(name.getText());
+            if (selected.isEmpty()) throw new IllegalArgumentException("Choose at least one column.");
+            return "CREATE " + (unique.isSelected() ? "UNIQUE " : "") + "INDEX " + index
+                    + " ON " + table.getValue() + " (" + String.join(", ", selected) + ");";
+        });
     }
 
     private static String identifier(String text) {
